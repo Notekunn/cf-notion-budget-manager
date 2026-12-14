@@ -41,6 +41,7 @@ Source: manual code review
 | `src/telegram.ts` | Telegram Bot API send/callback/delete helpers |
 | `src/telegram-state.ts` | KV-backed active transaction state |
 | `src/telegram-bot.ts` | Telegram transaction input state machine |
+| `src/ai-classifier.ts` | Workers AI Category/JAR suggestion (Clef decision API or chat JSON mode) |
 | `wrangler.toml` | Worker runtime/deploy config + cron triggers |
 | `package.json` | Scripts + dependencies |
 | `tsconfig.json` | Strict TS compiler settings |
@@ -63,6 +64,8 @@ Source: manual code review
 | `TELEGRAM_CHAT_ID` | Telegram chat target |
 | `TELEGRAM_WEBHOOK_SECRET` | Telegram webhook secret-token verification |
 | `TELEGRAM_STATE` | Cloudflare KV binding for active tx state |
+| `AI` | Workers AI binding for Category/JAR suggestions (optional) |
+| `AI_CLASSIFIER_MODEL` | `[vars]` model id for suggestions, default `@cf/cloudflare/clef` |
 
 ## Remaining Scope
 

@@ -1,3 +1,4 @@
+import type { AiRunner } from './ai-classifier';
 import { handleChartRequest } from './chart-routes';
 import { importCsvTransactions } from './csv-import';
 import { ensureMonthlyBudgetForMonth, upsertTransaction } from './notion';
@@ -18,6 +19,8 @@ export interface Env {
 	TELEGRAM_STATE: KVNamespace;
 	NOTION_SUBSCRIPTION_DB_ID: string;
 	NOTION_CATEGORY_DB_ID: string;
+	AI?: AiRunner;
+	AI_CLASSIFIER_MODEL?: string;
 }
 
 function isJsonContentType(contentType: string | null): boolean {

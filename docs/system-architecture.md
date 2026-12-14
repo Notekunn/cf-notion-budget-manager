@@ -1,6 +1,6 @@
 # System Architecture
 
-Last updated: 2026-07-02
+Last updated: 2026-12-14
 
 ## Current Architecture (Implemented)
 
@@ -17,6 +17,8 @@ Telegram -> POST /telegram/webhook -> Worker
                                   |- secret-token header check
                                   |- chat allowlist
                                   |- KV active transaction state
+                                  |- typed name -> Workers AI suggests Category + JAR
+                                  |    (fallback: manual Category -> JAR picker)
                                   `- update tx Name/Category/JAR on confirm
 
 Manual -> POST /budget -> Worker -> ensure monthly budget (idempotent)
@@ -32,6 +34,7 @@ Components currently present:
 - Telegram Bot API helper: `src/telegram.ts`
 - Telegram tx flow state machine: `src/telegram-bot.ts`
 - Telegram KV active state helpers: `src/telegram-state.ts`
+- Workers AI Category/JAR classifier: `src/ai-classifier.ts`
 - Category option fetch: `src/category-service.ts`
 - Worker config + cron trigger: `wrangler.toml`
 - Type configuration: `tsconfig.json`, `worker-configuration.d.ts`
@@ -66,6 +69,10 @@ Expected runtime secrets:
 
 Expected runtime bindings:
 - `TELEGRAM_STATE` KV namespace
+- `AI` Workers AI binding (optional; without it the bot uses the manual picker)
+
+Non-secret vars (`wrangler.toml` `[vars]`):
+- `AI_CLASSIFIER_MODEL` (default `@cf/cloudflare/clef`). Clef models (`clef`, `clef-flash`) use the decision API with `choice` questions; any other Workers AI text model id uses chat messages + JSON mode. Changing models needs only this var.
 
 Guideline:
 - Keep secrets in Wrangler secrets (`wrangler secret put ...`), not in `[vars]`.
@@ -88,6 +95,7 @@ Implemented:
 - `transferType` constrained to `"IN" | "OUT"`.
 - Notion property mapping in `src/notion.ts` for `Name`, `Amount`, `Type`, `Date`, `Account`, `Gateway`, `Transaction ID`, `Reference`, `Sub Account`.
 - Telegram confirm updates transaction `Name`, `Category`, and `JAR` only.
+- AI suggestions are only accepted when both picks map to options fetched from Notion; any AI error, quota/plan rejection, or unknown pick falls back to manual selection. `✏️ Sửa` discards the suggestion and reopens the manual picker.
 - Dedup/update path uses `Transaction ID` query + per-id queue serialization.
 - Budget DB dynamic properties synced via `dataSources.update`:
   - `Total Income`

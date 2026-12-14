@@ -5,7 +5,7 @@ Cloudflare Worker that ingests SePay payment webhooks, syncs transactions to Not
 ## Features
 
 - **Webhook receiver** — `POST /webhook` ingests SePay payment notifications, upserts transactions in Notion (deduped by Transaction ID)
-- **Telegram transaction input** — new SePay transactions can be enriched from Telegram with guided Name → Category → JAR confirmation
+- **Telegram transaction input** — new SePay transactions can be enriched from Telegram with guided input: type a Name, Workers AI suggests Category + JAR, confirm with one tap (✏️ edit or AI failure falls back to the manual Category → JAR picker)
 - **Monthly budgets** — `POST /budget` + monthly cron creates budget pages with per-JAR formula columns synced from a config DB
 - **Subscription alerts** — `POST /subscription-alerts` + daily cron queries active subscriptions from Notion, sends Telegram alerts for upcoming renewals and expiring trials
 - **Embedded charts** — `GET /charts/*` serves Chart.js HTML pages (trends, categories, budget, dashboard), embeddable in Notion via iframe
@@ -44,6 +44,8 @@ wrangler secret put TELEGRAM_WEBHOOK_SECRET
 ```
 
 Create a `TELEGRAM_STATE` KV namespace and replace the placeholder ids in `wrangler.toml`.
+
+The `[ai]` binding (`AI`) powers Category/JAR suggestions. Pick the model with `AI_CLASSIFIER_MODEL` in `wrangler.toml` `[vars]` (default `@cf/cloudflare/clef`; `@cf/cloudflare/clef-flash` or any Workers AI text model such as `@cf/meta/llama-3.3-70b-instruct-fp8-fast` also work). Typical usage fits the Workers AI daily free allocation.
 
 ## Development
 
