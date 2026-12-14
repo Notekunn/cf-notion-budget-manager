@@ -9,6 +9,11 @@ enabled = true
 invocation_logs = true
 
 [vars]
+# Workers AI model that suggests Category + JAR after a transaction name is typed.
+# Clef models (@cf/cloudflare/clef, @cf/cloudflare/clef-flash) use the decision API;
+# any other Workers AI text model id (e.g. @cf/meta/llama-3.3-70b-instruct-fp8-fast) uses chat + JSON mode.
+# A model that fails or lacks JSON mode shows the manual picker and logs an "AI classification" warning.
+AI_CLASSIFIER_MODEL = "@cf/cloudflare/clef"
 # Non-secret config here if needed.
 # Secrets must be set via:
 # wrangler secret put NOTION_TOKEN
@@ -21,6 +26,9 @@ invocation_logs = true
 # wrangler secret put TELEGRAM_WEBHOOK_SECRET
 # wrangler secret put NOTION_SUBSCRIPTION_DB_ID
 # wrangler secret put NOTION_CATEGORY_DB_ID
+
+[ai]
+binding = "AI"
 
 [[kv_namespaces]]
 binding = "TELEGRAM_STATE"

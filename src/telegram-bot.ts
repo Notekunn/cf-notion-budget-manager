@@ -1,3 +1,4 @@
+import { suggestCategoryAndJar, type ClassifierEnv } from './ai-classifier';
 import { fetchJarConfigs } from './budget-service';
 import { fetchCategories, type NotionOption } from './category-service';
 import { createNotionClient } from './notion-client';
@@ -18,7 +19,7 @@ import {
 	type TelegramTransactionState,
 } from './telegram-state';
 
-interface TelegramBotEnv {
+interface TelegramBotEnv extends ClassifierEnv {
 	TELEGRAM_BOT_TOKEN: string;
 	TELEGRAM_CHAT_ID: string;
 	TELEGRAM_WEBHOOK_SECRET: string;
@@ -74,6 +75,18 @@ function confirmKeyboard(): TelegramInlineKeyboardMarkup {
 				{ text: '✅ Confirm', callback_data: 'confirm' },
 				{ text: '❌ Cancel', callback_data: 'cancel' },
 			],
+		],
+	};
+}
+
+function suggestionKeyboard(): TelegramInlineKeyboardMarkup {
+	return {
+		inline_keyboard: [
+			[
+				{ text: '✅ Lưu', callback_data: 'confirm' },
+				{ text: '✏️ Sửa', callback_data: 'edit' },
+			],
+			[{ text: '❌ Cancel', callback_data: 'cancel' }],
 		],
 	};
 }
@@ -196,6 +209,7 @@ async function startInputFlow(env: TelegramBotEnv, callbackQuery: TelegramCallba
 		chatId: String(chatId),
 		txPageId,
 		step: 'await_name',
+		...(message.text ? { promptText: message.text } : {}),
 		messageIds: [message.message_id, sent.messageId],
 		createdAt: Date.now(),
 		updatedAt: Date.now(),
@@ -203,10 +217,51 @@ async function startInputFlow(env: TelegramBotEnv, callbackQuery: TelegramCallba
 	await answerCallbackQuerySafe(env, callbackQuery.id, 'Started');
 }
 
-async function sendCategoryChoices(env: TelegramBotEnv, chatId: string | number): Promise<void> {
-	const notion = createNotionClient(env.NOTION_TOKEN);
-	const categories = await fetchCategories(notion, env.NOTION_CATEGORY_DB_ID);
-	await sendTrackedMessage(env, chatId, `${CATEGORY_ICON} Choose category`, rowsFromOptions('cat', categories));
+async function sendCategoryChoices(env: TelegramBotEnv, chatId: string | number, categories?: NotionOption[]): Promise<void> {
+	const options = categories ?? (await fetchCategories(createNotionClient(env.NOTION_TOKEN), env.NOTION_CATEGORY_DB_ID));
+	await sendTrackedMessage(env, chatId, `${CATEGORY_ICON} Choose category`, rowsFromOptions('cat', options));
+}
+
+function optionLabel(option: NotionOption, fallbackIcon: string): string {
+	return `${option.icon ?? fallbackIcon} ${option.name}`;
+}
+
+/** Asks the AI for a category + JAR; returns false when the manual picker should be used instead. */
+async function trySendSuggestion(
+	env: TelegramBotEnv,
+	chatId: string | number,
+	state: TelegramTransactionState,
+	categories: NotionOption[],
+	jars: NotionOption[],
+): Promise<boolean> {
+	const suggestion = await suggestCategoryAndJar(env, {
+		name: state.transactionName ?? '',
+		context: state.promptText,
+		categories,
+		jars,
+	});
+	if (!suggestion) {
+		return false;
+	}
+
+	await putActiveTransactionState(env, {
+		...state,
+		step: 'await_confirm',
+		category: { id: suggestion.category.id, name: suggestion.category.name },
+		jar: { id: suggestion.jar.id, name: suggestion.jar.name },
+	});
+	await sendTrackedMessage(
+		env,
+		chatId,
+		[
+			'🤖 Gợi ý phân loại',
+			`🧾 Name: ${state.transactionName ?? ''}`,
+			`${CATEGORY_ICON} Category: ${optionLabel(suggestion.category, CATEGORY_ICON)}`,
+			`${JAR_ICON} JAR: ${optionLabel(suggestion.jar, JAR_ICON)}`,
+		].join('\n'),
+		suggestionKeyboard(),
+	);
+	return true;
 }
 
 async function sendJarChoices(env: TelegramBotEnv, chatId: string | number): Promise<void> {
@@ -232,13 +287,60 @@ async function handleNameMessage(env: TelegramBotEnv, message: TelegramMessage):
 		return;
 	}
 
-	await putActiveTransactionState(env, {
+	const namedState: TelegramTransactionState = {
 		...state,
 		step: 'await_category',
 		transactionName: name,
 		messageIds: [...new Set([...state.messageIds, message.message_id])],
+	};
+	await putActiveTransactionState(env, namedState);
+	if (!env.AI) {
+		await sendCategoryChoices(env, chatId);
+		return;
+	}
+
+	const notion = createNotionClient(env.NOTION_TOKEN);
+	const [categories, jars] = await Promise.all([
+		fetchCategories(notion, env.NOTION_CATEGORY_DB_ID),
+		// A JAR lookup failure must not strand the flow; with no jars the classifier skips to the manual picker.
+		fetchJarConfigs(notion, env.NOTION_JARS_CONFIG_DB_ID).catch((error: unknown) => {
+			console.warn('JAR lookup for AI suggestion failed:', error);
+			return [];
+		}),
+	]);
+	if (!(await trySendSuggestion(env, chatId, namedState, categories, jars))) {
+		await sendCategoryChoices(env, chatId, categories);
+	}
+}
+
+async function editSuggestion(env: TelegramBotEnv, callbackQuery: TelegramCallbackQuery): Promise<void> {
+	const message = callbackQuery.message;
+	if (!message || !isAllowedChat(env, message.chat.id)) {
+		await answerCallbackQuerySafe(env, callbackQuery.id);
+		return;
+	}
+
+	const chatId = message.chat.id;
+	const state = await getActiveTransactionState(env, chatId);
+	if (!state || state.step !== 'await_confirm' || !isTrackedCallbackMessage(state, message.message_id)) {
+		await answerCallbackQuerySafe(env, callbackQuery.id, 'No active transaction');
+		return;
+	}
+
+	// Drop the suggestion message so its ✅ button cannot later confirm picks it no longer shows.
+	const { category: _category, jar: _jar, ...rest } = state;
+	await putActiveTransactionState(env, {
+		...rest,
+		step: 'await_category',
+		messageIds: state.messageIds.filter((id) => id !== message.message_id),
 	});
+	try {
+		await deleteTelegramMessage(env, chatId, message.message_id);
+	} catch (error: unknown) {
+		console.warn('Telegram suggestion cleanup failed:', error);
+	}
 	await sendCategoryChoices(env, chatId);
+	await answerCallbackQuerySafe(env, callbackQuery.id, 'Choose manually');
 }
 
 async function selectCategory(env: TelegramBotEnv, callbackQuery: TelegramCallbackQuery, categoryId: string): Promise<void> {
@@ -387,6 +489,10 @@ async function handleCallbackQuery(
 	}
 	if (data.startsWith('jar:')) {
 		await selectJar(env, callbackQuery, data.slice(4));
+		return;
+	}
+	if (data === 'edit') {
+		await editSuggestion(env, callbackQuery);
 		return;
 	}
 	if (data === 'confirm') {

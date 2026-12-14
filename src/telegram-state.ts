@@ -9,6 +9,7 @@ export interface TelegramTransactionState {
 	chatId: string;
 	txPageId: string;
 	step: TelegramTransactionStep;
+	promptText?: string;
 	transactionName?: string;
 	category?: TelegramSelectedOption;
 	jar?: TelegramSelectedOption;
@@ -40,6 +41,7 @@ function normalizeState(value: unknown): TelegramTransactionState | null {
 		chatId: String(state.chatId),
 		txPageId: String(state.txPageId),
 		step: state.step,
+		promptText: state.promptText,
 		transactionName: state.transactionName,
 		category: state.category,
 		jar: state.jar,

@@ -471,3 +471,175 @@ describe('telegram bot transaction flow', () => {
 		expect(botMocks.deleteTelegramMessage).toHaveBeenCalledWith(env, 123, 100);
 	});
 });
+
+describe('telegram bot AI suggestion flow', () => {
+	const categories = [
+		{ id: 'cat-1', name: 'Food', icon: '🍜' },
+		{ id: 'cat-2', name: 'Transport', icon: '🚕' },
+	];
+	const jars = [
+		{ id: 'jar-1', name: 'NEC', icon: '🏠', percent: 55 },
+		{ id: 'jar-2', name: 'PLAY', icon: '🎮', percent: 10 },
+	];
+
+	function createAiEnv(run: (model: string, input: Record<string, unknown>) => Promise<unknown>) {
+		return { ...createEnv(), AI: { run: vi.fn(run) } };
+	}
+
+	function clefPick(category: string, jar: string) {
+		return async () => ({
+			model: 'clef',
+			answers: {
+				category: { type: 'choice', choice: category, probabilities: {}, confidence: 0.9 },
+				jar: { type: 'choice', choice: jar, probabilities: {}, confidence: 0.9 },
+			},
+			usage: { input_tokens: 1, output_tokens: 0 },
+		});
+	}
+
+	async function startAndName(env: ReturnType<typeof createEnv>, ctx: ExecutionContext, name = 'Grab đi làm') {
+		await handleTelegramWebhook(
+			requestFor({
+				callback_query: {
+					id: 'cb-start',
+					data: 'tx:tx-page-1',
+					message: { message_id: 10, chat: { id: 123 }, text: '🆕 New transaction\n💵 Amount: 50,000\n🔁 Type: OUT' },
+				},
+			}),
+			env,
+			ctx,
+		);
+		await handleTelegramWebhook(requestFor({ message: { message_id: 11, chat: { id: 123 }, text: name } }), env, ctx);
+	}
+
+	beforeEach(() => {
+		botMocks.fetchCategories.mockResolvedValue(categories);
+		botMocks.fetchJarConfigs.mockResolvedValue(jars);
+	});
+
+	it('suggests category and JAR in one message, then saves with one tap', async () => {
+		const env = createAiEnv(clefPick('o1', 'o0'));
+		const { ctx, wait } = createCtx();
+
+		await startAndName(env, ctx);
+
+		expect(env.AI.run).toHaveBeenCalledWith(
+			'@cf/cloudflare/clef',
+			expect.objectContaining({ state: expect.stringContaining('Grab đi làm') }),
+		);
+		expect((env.AI.run.mock.calls[0] as unknown[])[1]).toEqual(
+			expect.objectContaining({ state: expect.stringContaining('Type: OUT') }),
+		);
+		const [, text, options] = botMocks.sendTelegramMessage.mock.calls.at(-1) as [unknown, string, any];
+		expect(text).toContain('🤖 Gợi ý phân loại');
+		expect(text).toContain('🏷️ Category: 🚕 Transport');
+		expect(text).toContain('🏦 JAR: 🏠 NEC');
+		expect(options.replyMarkup.inline_keyboard[0]).toEqual([
+			{ text: '✅ Lưu', callback_data: 'confirm' },
+			{ text: '✏️ Sửa', callback_data: 'edit' },
+		]);
+		await expect(getActiveTransactionState(env, '123')).resolves.toEqual(
+			expect.objectContaining({
+				step: 'await_confirm',
+				category: { id: 'cat-2', name: 'Transport' },
+				jar: { id: 'jar-1', name: 'NEC' },
+			}),
+		);
+
+		await handleTelegramWebhook(requestFor(callbackUpdate('cb-save', 'confirm', 101)), env, ctx);
+		await wait();
+
+		expect(botMocks.updateTransactionDetails).toHaveBeenCalledWith(
+			'tx-page-1',
+			{ name: 'Grab đi làm', categoryId: 'cat-2', jarId: 'jar-1' },
+			env,
+		);
+		await expect(getActiveTransactionState(env, '123')).resolves.toBeNull();
+	});
+
+	it('edit drops the suggestion and reopens the manual category picker', async () => {
+		const env = createAiEnv(clefPick('o0', 'o1'));
+		const { ctx } = createCtx();
+
+		await startAndName(env, ctx, 'phở bò');
+		await handleTelegramWebhook(requestFor(callbackUpdate('cb-edit', 'edit', 101)), env, ctx);
+
+		const state = await getActiveTransactionState(env, '123');
+		expect(state).toEqual(expect.objectContaining({ step: 'await_category', transactionName: 'phở bò' }));
+		expect(state?.category).toBeUndefined();
+		expect(state?.jar).toBeUndefined();
+		expect(botMocks.sendTelegramMessage).toHaveBeenLastCalledWith(env, '🏷️ Choose category', expect.any(Object));
+
+		await handleTelegramWebhook(requestFor(callbackUpdate('cb-cat', 'cat:cat-2', 102)), env, ctx);
+		await handleTelegramWebhook(requestFor(callbackUpdate('cb-jar', 'jar:jar-2', 103)), env, ctx);
+		await handleTelegramWebhook(requestFor(callbackUpdate('cb-confirm', 'confirm', 104)), env, ctx);
+
+		expect(botMocks.updateTransactionDetails).toHaveBeenCalledWith(
+			'tx-page-1',
+			{ name: 'phở bò', categoryId: 'cat-2', jarId: 'jar-2' },
+			env,
+		);
+	});
+
+	it('edit deletes the suggestion so its save button no longer works', async () => {
+		const env = createAiEnv(clefPick('o0', 'o0'));
+		const { ctx } = createCtx();
+
+		await startAndName(env, ctx);
+		await handleTelegramWebhook(requestFor(callbackUpdate('cb-edit', 'edit', 101)), env, ctx);
+
+		expect(botMocks.deleteTelegramMessage).toHaveBeenCalledWith(env, 123, 101);
+		await handleTelegramWebhook(requestFor(callbackUpdate('cb-cat', 'cat:cat-2', 102)), env, ctx);
+		await handleTelegramWebhook(requestFor(callbackUpdate('cb-jar', 'jar:jar-2', 103)), env, ctx);
+		await handleTelegramWebhook(requestFor(callbackUpdate('cb-old-save', 'confirm', 101)), env, ctx);
+
+		expect(botMocks.updateTransactionDetails).not.toHaveBeenCalled();
+		expect(botMocks.answerCallbackQuery).toHaveBeenLastCalledWith(env, 'cb-old-save', 'No active transaction');
+	});
+
+	it('falls back to the manual picker when JAR lookup fails', async () => {
+		const env = createAiEnv(clefPick('o0', 'o0'));
+		const { ctx } = createCtx();
+		botMocks.fetchJarConfigs.mockRejectedValueOnce(new Error('notion down'));
+
+		await startAndName(env, ctx);
+
+		expect(env.AI.run).not.toHaveBeenCalled();
+		await expect(getActiveTransactionState(env, '123')).resolves.toEqual(expect.objectContaining({ step: 'await_category' }));
+		expect(botMocks.sendTelegramMessage).toHaveBeenLastCalledWith(env, '🏷️ Choose category', expect.any(Object));
+	});
+
+	it('falls back to the manual picker when the AI call fails', async () => {
+		const env = createAiEnv(async () => {
+			throw new Error('429 daily free allocation used');
+		});
+		const { ctx } = createCtx();
+
+		await startAndName(env, ctx);
+
+		await expect(getActiveTransactionState(env, '123')).resolves.toEqual(expect.objectContaining({ step: 'await_category' }));
+		expect(botMocks.sendTelegramMessage).toHaveBeenLastCalledWith(env, '🏷️ Choose category', expect.any(Object));
+		expect(botMocks.fetchCategories).toHaveBeenCalledTimes(1);
+	});
+
+	it('falls back to the manual picker when the AI picks an unknown option', async () => {
+		const env = createAiEnv(clefPick('o7', 'o0'));
+		const { ctx } = createCtx();
+
+		await startAndName(env, ctx);
+
+		await expect(getActiveTransactionState(env, '123')).resolves.toEqual(expect.objectContaining({ step: 'await_category' }));
+		expect(botMocks.sendTelegramMessage).toHaveBeenLastCalledWith(env, '🏷️ Choose category', expect.any(Object));
+	});
+
+	it('ignores edit when no suggestion is awaiting confirmation', async () => {
+		const env = createAiEnv(clefPick('o0', 'o0'));
+		const { ctx } = createCtx();
+
+		await handleTelegramWebhook(requestFor(callbackUpdate('cb-start', 'tx:tx-page-1', 10)), env, ctx);
+		await handleTelegramWebhook(requestFor(callbackUpdate('cb-edit', 'edit', 10)), env, ctx);
+
+		expect(botMocks.answerCallbackQuery).toHaveBeenLastCalledWith(env, 'cb-edit', 'No active transaction');
+		await expect(getActiveTransactionState(env, '123')).resolves.toEqual(expect.objectContaining({ step: 'await_name' }));
+	});
+});
