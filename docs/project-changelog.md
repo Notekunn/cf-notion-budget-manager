@@ -1,5 +1,18 @@
 # Project Changelog
 
+## 2026-12-14
+
+### Added
+
+- Workers AI Category/JAR suggestion after the Telegram transaction name is typed (`src/ai-classifier.ts`), with `✅ Lưu` / `✏️ Sửa` buttons.
+- `AI` Workers AI binding and `AI_CLASSIFIER_MODEL` var (default `@cf/cloudflare/clef`).
+- Tests: `test/ai-classifier.spec.ts`, AI suggestion flow cases in `test/telegram-bot.spec.ts`.
+
+### Changed
+
+- Telegram flow falls back to the manual Category → JAR picker when AI is unavailable or returns an unknown option.
+- `vitest.config.mts` disables remote bindings so tests never call Workers AI.
+
 ## 2026-07-02
 
 ### Added
